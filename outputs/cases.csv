@@ -1,0 +1,5 @@
+model,split,path,label,p_pneumonia,predicted,outcome
+vgg16,test,/Users/yuan/Documents/UM S1课件/WQF7009 Explainable Artificial Intelligence XAI 可解释的人工智能技术/Assignment 3/pneumonia_xai/data/chest_xray/test/NORMAL/IM-0070-0001.jpeg,0,5.2361541769130335e-09,0,TN
+vgg16,test,/Users/yuan/Documents/UM S1课件/WQF7009 Explainable Artificial Intelligence XAI 可解释的人工智能技术/Assignment 3/pneumonia_xai/data/chest_xray/test/PNEUMONIA/person100_bacteria_477.jpeg,1,1.0,1,TP
+vgg16,test,/Users/yuan/Documents/UM S1课件/WQF7009 Explainable Artificial Intelligence XAI 可解释的人工智能技术/Assignment 3/pneumonia_xai/data/chest_xray/test/NORMAL/NORMAL2-IM-0256-0001.jpeg,0,0.9999998807907104,1,FP
+vgg16,test,/Users/yuan/Documents/UM S1课件/WQF7009 Explainable Artificial Intelligence XAI 可解释的人工智能技术/Assignment 3/pneumonia_xai/data/chest_xray/test/PNEUMONIA/person108_bacteria_511.jpeg,1,0.0110487025231122,0,FN

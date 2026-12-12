@@ -1,0 +1,66 @@
+{
+  "data_root": "/Users/yuan/Documents/UM S1\u8bfe\u4ef6/WQF7009 Explainable Artificial Intelligence XAI \u53ef\u89e3\u91ca\u7684\u4eba\u5de5\u667a\u80fd\u6280\u672f/Assignment 3/pneumonia_xai/data/chest_xray",
+  "seed": 33,
+  "positive_class": "PNEUMONIA",
+  "negative_class": "NORMAL",
+  "label_mapping": {
+    "NORMAL": 0,
+    "PNEUMONIA": 1
+  },
+  "input_size": [
+    224,
+    224,
+    3
+  ],
+  "sample_X_shape": [
+    8,
+    224,
+    224,
+    3
+  ],
+  "sample_X_dtype": "float32",
+  "sample_y_shape": [
+    8
+  ],
+  "sample_y_dtype": "int32",
+  "train_validation_rule": "class-stratified 80/20 split by identifiable pneumonia person ID or SHA-256 hash within Kaggle train; Kaggle test held out; original 16-image val excluded from tuning; training images sharing a person ID/hash with test excluded",
+  "counts": {
+    "train": {
+      "NORMAL": 1073,
+      "PNEUMONIA": 2734
+    },
+    "validation": {
+      "NORMAL": 268,
+      "PNEUMONIA": 684
+    },
+    "test": {
+      "NORMAL": 234,
+      "PNEUMONIA": 390
+    },
+    "excluded_original_val": {
+      "NORMAL": 8,
+      "PNEUMONIA": 8
+    },
+    "excluded_test_overlap": {
+      "PNEUMONIA": 457
+    }
+  },
+  "total_scanned_images": 5856,
+  "unreadable_count": 0,
+  "original_color_modes": {
+    "L": 5573,
+    "RGB": 283
+  },
+  "exact_duplicate_entries": 62,
+  "cross_split_exact_duplicates": 0,
+  "train_class_weights": {
+    "0": 1.7739981360671015,
+    "1": 0.6962326261887345
+  },
+  "preprocessing": {
+    "cnn": "RGB, resize 224x224, float32 / 255.0",
+    "vgg16": "RGB, resize 224x224, keras.applications.vgg16.preprocess_input",
+    "mobilenetv2": "RGB, resize 224x224, keras.applications.mobilenet_v2.preprocess_input"
+  },
+  "training_augmentation": "RandomRotation(\u00b19 deg), RandomTranslation(\u00b15%), RandomZoom(\u00b15%), constant black fill; applied to training split only"
+}
