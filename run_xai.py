@@ -1,7 +1,10 @@
 import argparse
 import json
 import math
+import os
+import platform
 import time
+from importlib.metadata import version as pkg_version
 from pathlib import Path
 
 import matplotlib
@@ -9,18 +12,20 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from PIL import Image
 from scipy.stats import pearsonr, spearmanr
 import tensorflow as tf
 
 from models import IMAGE_SIZE, LAST_CONV_LAYERS, SEED, preprocess_tensor
-from prepare_data import CLASSES
+from prepare_data import CLASSES, compute_train_class_weights
 
 
 def load_image_pair(img_path, model_name):
-    with Image.open(img_path) as img:
-        rgb = np.asarray(img.convert("RGB").resize(IMAGE_SIZE), dtype=np.float32)
-    preprocessed = preprocess_tensor(rgb, model_name).numpy()
+    raw = tf.io.read_file(str(img_path))
+    decoded = tf.io.decode_image(raw, channels=3, expand_animations=False)
+    decoded.set_shape((None, None, 3))
+    resized = tf.image.resize(tf.cast(decoded, tf.float32), IMAGE_SIZE)
+    rgb = np.clip(resized.numpy(), 0.0, 255.0).astype(np.float32)
+    preprocessed = preprocess_tensor(resized, model_name).numpy()
     return rgb, preprocessed
 
 
@@ -69,8 +74,10 @@ def compute_gradcam(model, model_name, preprocessed_img, target_class=1):
     weights = tf.reduce_mean(grads, axis=(1, 2), keepdims=True)
     cam = tf.nn.relu(tf.reduce_sum(conv_outputs * weights, axis=-1))[0]
     cam = tf.image.resize(cam[..., None], IMAGE_SIZE, method="bilinear")[..., 0].numpy()
-    max_val = float(cam.max())
-    return (cam / max_val) if max_val > 1e-8 else np.zeros(IMAGE_SIZE, dtype=np.float32)
+    raw_max = float(cam.max())
+    raw_mean = float(cam.mean())
+    norm_cam = (cam / raw_max) if raw_max > 1e-8 else np.zeros(IMAGE_SIZE, dtype=np.float32)
+    return norm_cam, raw_max, raw_mean
 
 
 def compute_rise(model, preprocessed_img, target_class=1, masks=1000, grid=8, p_keep=0.5, batch_size=64, seed=SEED):
@@ -109,9 +116,7 @@ def compute_rise(model, preprocessed_img, target_class=1, masks=1000, grid=8, p_
     return (saliency / max_val).astype(np.float32) if max_val > 1e-8 else np.zeros(IMAGE_SIZE, dtype=np.float32)
 
 
-def deletion_drop(model, preprocessed_img, heatmap, base_prob, fraction=0.15):
-    logit_model = tf.keras.Model(inputs=model.inputs, outputs=model.get_layer("logits").output)
-    base_logit = float(logit_model(preprocessed_img[None], training=False).numpy().reshape(-1)[0])
+def deletion_drop(model, logit_model, preprocessed_img, heatmap, base_prob, base_logit, fraction=0.15):
     flat = heatmap.reshape(-1)
     k = max(1, int(round(fraction * flat.size)))
     top_idx = np.argpartition(flat, -k)[-k:]
@@ -122,6 +127,32 @@ def deletion_drop(model, preprocessed_img, heatmap, base_prob, fraction=0.15):
     new_prob = float(model.predict(masked[None], verbose=0).reshape(-1)[0])
     new_logit = float(logit_model(masked[None], training=False).numpy().reshape(-1)[0])
     return float(base_prob - new_prob), float(base_logit - new_logit)
+
+
+def corner_ablation_test(model, logit_model, preprocessed_img, patch_size=48):
+    base_prob = float(model.predict(preprocessed_img[None], verbose=0).reshape(-1)[0])
+    base_logit = float(logit_model(preprocessed_img[None], training=False).numpy().reshape(-1)[0])
+
+    ul = preprocessed_img.copy()
+    ul[:patch_size, :patch_size, :] = 0.0
+    ul_prob = float(model.predict(ul[None], verbose=0).reshape(-1)[0])
+    ul_logit = float(logit_model(ul[None], training=False).numpy().reshape(-1)[0])
+
+    ur = preprocessed_img.copy()
+    ur[:patch_size, -patch_size:, :] = 0.0
+    ur_prob = float(model.predict(ur[None], verbose=0).reshape(-1)[0])
+    ur_logit = float(logit_model(ur[None], training=False).numpy().reshape(-1)[0])
+
+    return {
+        "base_prob": round(base_prob, 6),
+        "base_logit": round(base_logit, 4),
+        "upper_left_48x48_masked_prob": round(ul_prob, 6),
+        "upper_left_48x48_masked_logit": round(ul_logit, 4),
+        "upper_left_logit_drop": round(base_logit - ul_logit, 4),
+        "upper_right_48x48_masked_prob": round(ur_prob, 6),
+        "upper_right_48x48_masked_logit": round(ur_logit, 4),
+        "upper_right_logit_drop": round(base_logit - ur_logit, 4),
+    }
 
 
 def save_single_xai_figure(rgb, heat, out_path, method_name, case_row, explained_class="PNEUMONIA"):
@@ -210,6 +241,28 @@ def save_comparison_grid(case_items, out_path):
     plt.close(fig)
 
 
+def update_environment_json(out):
+    manifest_df = pd.read_csv(out / "data_manifest.csv")
+    class_weights = compute_train_class_weights(manifest_df)
+    libs = {}
+    for pkg in ("tensorflow", "keras", "scikit-learn", "scipy", "numpy", "pandas", "matplotlib", "pillow", "kagglehub"):
+        try:
+            libs[pkg] = pkg_version(pkg)
+        except Exception:
+            pass
+    env_info = {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "seed": SEED,
+        "batch_size": 32,
+        "class_weights": class_weights,
+        "gpu": [str(d) for d in tf.config.list_physical_devices("GPU")],
+        "cpu_count": os.cpu_count(),
+        "libraries": libs,
+    }
+    (out / "environment.json").write_text(json.dumps(env_info, indent=2), encoding="utf-8")
+
+
 def run_xai_pipeline(output_dir="outputs", model_name=None, rise_masks=1000):
     out = Path(output_dir)
     if model_name is None:
@@ -217,6 +270,7 @@ def run_xai_pipeline(output_dir="outputs", model_name=None, rise_masks=1000):
 
     ckpt_path = out / "checkpoints" / f"{model_name}.keras"
     model = tf.keras.models.load_model(ckpt_path, compile=False)
+    logit_model = tf.keras.Model(inputs=model.inputs, outputs=model.get_layer("logits").output)
     preds_df = pd.read_csv(out / "predictions.csv")
 
     cases_df = select_cases(preds_df, model_name)
@@ -232,10 +286,14 @@ def run_xai_pipeline(output_dir="outputs", model_name=None, rise_masks=1000):
 
     for case in cases_df.itertuples():
         rgb, img = load_image_pair(case.path, model_name)
+        live_prob = float(model.predict(img[None], verbose=0).reshape(-1)[0])
+        live_logit = float(logit_model(img[None], training=False).numpy().reshape(-1)[0])
+        assert abs(live_prob - case.p_pneumonia) < 1e-4, f"Input mismatch: {live_prob} vs {case.p_pneumonia}"
+
         stem = Path(case.path).stem
 
         t0 = time.perf_counter()
-        gcam_map = compute_gradcam(model, model_name, img, target_class=1)
+        gcam_map, gcam_raw_max, gcam_raw_mean = compute_gradcam(model, model_name, img, target_class=1)
         gcam_sec = time.perf_counter() - t0
 
         t0 = time.perf_counter()
@@ -247,10 +305,12 @@ def run_xai_pipeline(output_dir="outputs", model_name=None, rise_masks=1000):
         r_spearman = float(spearmanr(rise_map.ravel(), rise_map_alt.ravel())[0])
         gcam_rise_corr = float(pearsonr(gcam_map.ravel(), rise_map.ravel())[0])
 
-        gcam_drop, gcam_logit_drop = deletion_drop(model, img, gcam_map, case.p_pneumonia, fraction=0.15)
-        rise_drop, rise_logit_drop = deletion_drop(model, img, rise_map, case.p_pneumonia, fraction=0.15)
+        gcam_drop, gcam_logit_drop = deletion_drop(model, logit_model, img, gcam_map, live_prob, live_logit, fraction=0.15)
+        rise_drop, rise_logit_drop = deletion_drop(model, logit_model, img, rise_map, live_prob, live_logit, fraction=0.15)
         rand_map = rng_del.random(IMAGE_SIZE).astype(np.float32)
-        rand_drop, rand_logit_drop = deletion_drop(model, img, rand_map, case.p_pneumonia, fraction=0.15)
+        rand_drop, rand_logit_drop = deletion_drop(model, logit_model, img, rand_map, live_prob, live_logit, fraction=0.15)
+
+        corner_check = corner_ablation_test(model, logit_model, img, patch_size=48)
 
         save_single_xai_figure(rgb, gcam_map, out / f"gradcam_{case.outcome}_{stem}.png", "Grad-CAM", case, "PNEUMONIA")
         save_single_xai_figure(rgb, rise_map, out / f"rise_{case.outcome}_{stem}.png", "RISE", case, "PNEUMONIA")
@@ -263,7 +323,11 @@ def run_xai_pipeline(output_dir="outputs", model_name=None, rise_masks=1000):
                 "true_label": CLASSES[case.label],
                 "predicted_label": CLASSES[case.predicted],
                 "p_pneumonia": float(case.p_pneumonia),
+                "live_p_pneumonia": round(live_prob, 8),
+                "live_logit": round(live_logit, 4),
                 "gradcam_seconds": round(gcam_sec, 4),
+                "gradcam_raw_max": round(gcam_raw_max, 4),
+                "gradcam_raw_mean": round(gcam_raw_mean, 4),
                 "rise_seconds": round(rise_sec, 3),
                 "rise_seed_stability_pearson": round(r_pearson, 4),
                 "rise_seed_stability_spearman": round(r_spearman, 4),
@@ -274,12 +338,27 @@ def run_xai_pipeline(output_dir="outputs", model_name=None, rise_masks=1000):
                 "deletion_15pct_logit_drop_gradcam": round(gcam_logit_drop, 4),
                 "deletion_15pct_logit_drop_rise": round(rise_logit_drop, 4),
                 "deletion_15pct_logit_drop_random": round(rand_logit_drop, 4),
+                "corner_ablation_48x48": corner_check,
             }
         )
+
+    fp_sub = preds_df[(preds_df["model"] == model_name) & (preds_df["split"] == "test") & (preds_df["label"] == 0) & (preds_df["p_pneumonia"] >= 0.5)]
+    fp_ul_flips, fp_ur_flips = 0, 0
+    fp_ul_drops, fp_ur_drops = [], []
+    for row in fp_sub.itertuples():
+        _, fp_img = load_image_pair(row.path, model_name)
+        res = corner_ablation_test(model, logit_model, fp_img, patch_size=48)
+        fp_ul_drops.append(res["upper_left_logit_drop"])
+        fp_ur_drops.append(res["upper_right_logit_drop"])
+        if res["upper_left_48x48_masked_prob"] < 0.5:
+            fp_ul_flips += 1
+        if res["upper_right_48x48_masked_prob"] < 0.5:
+            fp_ur_flips += 1
 
     save_method_grid(case_items, "gradcam", "Grad-CAM", out / "figure3_gradcam_cases.png")
     save_method_grid(case_items, "rise", "RISE", out / "figure4_rise_cases.png")
     save_comparison_grid(case_items, out / "figure5_xai_comparison.png")
+    update_environment_json(out)
 
     xai_summary = {
         "explained_model": model_name,
@@ -298,11 +377,18 @@ def run_xai_pipeline(output_dir="outputs", model_name=None, rise_masks=1000):
             "normalization": "per-pixel mask-coverage division + per-image min-max [0, 1]",
             "seeds_tested": [SEED, SEED + 66],
         },
+        "fp_corner_ablation_summary": {
+            "total_fp_images": int(len(fp_sub)),
+            "upper_left_48x48_flipped_to_normal": fp_ul_flips,
+            "upper_left_mean_logit_drop": round(float(np.mean(fp_ul_drops)), 4),
+            "upper_right_48x48_flipped_to_normal": fp_ur_flips,
+            "upper_right_mean_logit_drop": round(float(np.mean(fp_ur_drops)), 4),
+        },
         "cases": per_case_metrics,
     }
     (out / "xai_metrics.json").write_text(json.dumps(xai_summary, indent=2), encoding="utf-8")
     print("\n=== XAI Metrics ===")
-    print(pd.DataFrame(per_case_metrics).to_string(index=False))
+    print(json.dumps(xai_summary, indent=2))
     return xai_summary
 
 
