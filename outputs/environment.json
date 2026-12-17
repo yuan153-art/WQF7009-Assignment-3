@@ -1,6 +1,6 @@
 {
   "python": "3.9.6",
-  "tensorflow": "2.20.0",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
   "seed": 33,
   "batch_size": 32,
   "class_weights": {
@@ -8,5 +8,16 @@
     "1": 0.6962326261887345
   },
   "gpu": [],
-  "cpu_count": 12
+  "cpu_count": 12,
+  "libraries": {
+    "tensorflow": "2.20.0",
+    "keras": "3.10.0",
+    "scikit-learn": "1.6.1",
+    "scipy": "1.13.1",
+    "numpy": "2.0.2",
+    "pandas": "2.3.3",
+    "matplotlib": "3.9.4",
+    "pillow": "11.3.0",
+    "kagglehub": "0.3.13"
+  }
 }
